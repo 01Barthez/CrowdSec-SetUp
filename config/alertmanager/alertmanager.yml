@@ -1,0 +1,41 @@
+global:
+  smtp_smarthost: "${ALERTMANAGER_EMAIL_SMTP_HOST}:${ALERTMANAGER_EMAIL_SMTP_PORT}"
+  smtp_from: "${ALERTMANAGER_EMAIL_FROM}"
+  smtp_auth_username: "${SMTP_USER}"
+  smtp_auth_password: "${SMTP_PASSWORD}"
+
+route:
+  receiver: "slack_or_email"
+  group_interval: 5m
+
+receivers:
+  - name: "slack_or_email"
+    slack_configs:
+      - api_url: "${ALERTMANAGER_SLACK_WEBHOOK_URL}"
+        channel: "#alerts"
+    email_configs:
+      - to: "ops@example.com"
+        send_resolved: true
+        from: "${ALERTMANAGER_EMAIL_FROM}"
+        # smarthost: "${ALERTMANAGER_EMAIL_SMTP_HOST}:${ALERTMANAGER_EMAIL_FROMTP_PORT}"
+        # auth_username: "${SMTP_USER}"
+        # auth_password: "${SMTP_PASSWORD}"
+        # require_tls: true
+        # headers:
+        #   Subject: "Alertmanager Notification"
+        # html: |
+        #   <html>
+        #     <body>
+        #       <h2>Alertmanager Notification</h2>
+        #       <p>An alert has been triggered:</p>
+        #       <ul>
+        #         <li><strong>Status:</strong> {{ .Status }}</li>
+        #         <li><strong>Alert Name:</strong> {{ range .Alerts }}{{ .Labels.alertname }}{{ end }}</li>
+        #         <li><strong>Severity:</strong> {{ range .Alerts }}{{ .Labels.severity }}{{ end }}</li>
+        #         <li><strong>Description:</strong> {{ range .Alerts }}{{ .Annotations.description }}{{ end }}</li>
+        #         <li><strong>Starts At:</strong> {{ range .Alerts }}{{ .StartsAt }}{{ end }}</li>
+        #       </ul>
+        #       <p>Please take the necessary actions.</p>
+        #     </body>
+        #   </html>
+        

@@ -1,0 +1,29 @@
+# /etc/crowdsec/crowdsec.yaml
+
+# minimal example — keep custom parsers and scenarios in configs/scenarios
+log:
+  level: info
+  format: human
+
+api:
+  server: 0.0.0.0:8080
+  profiles_dir: /etc/crowdsec/profiles
+
+collections:
+  - name: crowdsecurity/linux
+
+acquisition:
+  - name: syslog
+    type: file
+    path: /var/log/auth.log
+    # for container logs, mount /var/lib/docker/containers & use filebeat or docker input
+
+# local decisions storage
+db:
+  type: sqlite
+  path: /var/lib/crowdsec/data.db
+
+# enable prometheus metrics
+metrics:
+  enabled: true
+  listen_addr: 0.0.0.0:6060

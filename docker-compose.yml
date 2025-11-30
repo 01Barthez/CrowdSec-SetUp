@@ -1,0 +1,252 @@
+x-environment: &default-env
+  - TZ=${TZ}
+
+networks:
+  frontend:
+    driver: bridge
+  backend:
+    driver: bridge
+  monitoring:
+    driver: bridge
+
+volumes:
+  esdata:
+  grafana-data:
+  crowdsec-data:
+  kibana-data:
+  loki-data:
+  prometheus-data:
+
+services:
+  # -------------------------
+  # CrowdSec Agent
+  # -------------------------
+  crowdsec:
+    image: crowdsecurity/crowdsec:${CROWDSEC_VERSION}
+    container_name: crowdsec
+    restart: unless-stopped
+    environment:
+      <<: *default-env
+    volumes:
+      - ./config/crowdsec:/etc/crowdsec:ro
+      - crowdsec-data:/var/lib/crowdsec
+      - /var/log:/var/log:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - backend
+      - monitoring
+    healthcheck:
+      test: ["CMD", "crowdsec", "cscli", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # -------------------------
+  # CrowdSec Console (self-hosted)
+  # -------------------------
+  console:
+    image: ${CONSOLE_IMAGE}
+    container_name: crowdsec-console
+    restart: unless-stopped
+    environment:
+      <<: *default-env
+      - CROWDSEC_REDIS_URL=redis://redis:6379
+      - ADMIN_USER=${CONSOLE_ADMIN_USER}
+      - ADMIN_PASSWORD=${CONSOLE_ADMIN_PASSWORD}
+    volumes:
+      - ./config/console:/etc/console
+    depends_on:
+      - crowdsec
+      - redis
+    ports:
+      - "${CONSOLE_HTTP_PORT}:8080"
+    networks:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    container_name: crowdsec-redis
+    restart: unless-stopped
+    networks:
+      - backend
+
+  # -------------------------
+  # Firewall Bouncer
+  # -------------------------
+  firewall-bouncer:
+    image: ${FIREWALL_BOUNCER_IMAGE}
+    container_name: crowdsec-firewall-bouncer
+    restart: unless-stopped
+    environment:
+      <<: *default-env
+        - CROWDSEC_API_KEY=${CROWDSEC_API_KEY}
+      - CROWDSEC_API_URL=http://crowdsec:8080
+    volumes:
+      - /lib/modules:/lib/modules:ro
+      - /run/udev:/run/udev:ro
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    depends_on:
+      - crowdsec
+    networks:
+      - backend
+
+  # -------------------------
+  # NGINX (reverse proxy and logs)
+  # -------------------------
+  nginx:
+    image: nginx:1.24-alpine
+    container_name: nginx
+    restart: unless-stopped
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./config/nginx/conf.d:/etc/nginx/conf.d:ro
+      - /var/log/nginx:/var/log/nginx
+    ports:
+      - "${NGINX_HTTP_PORT}:80"
+      - "${NGINX_HTTPS_PORT}:443"
+    depends_on:
+      - crowdsec
+    networks:
+      - frontend
+      - backend
+
+  # -------------------------
+  # ElasticSearch (SIEM) + Kibana
+  # -------------------------
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    container_name: es
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms${ES_HEAP} -Xmx${ES_HEAP}
+      - xpack.security.enabled=false
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    networks:
+      - backend
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION}
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      - elasticsearch
+    ports:
+      - "${KIBANA_PORT}:5601"
+    networks:
+      - backend
+
+  # -------------------------
+  # Loki + Grafana
+  # -------------------------
+  loki:
+    image: grafana/loki:2.8.2
+    container_name: loki
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./config/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "${LOKI_PORT}:3100"
+    networks:
+      - monitoring
+
+  promtail:
+    image: grafana/promtail:2.8.2
+    container_name: promtail
+    volumes:
+      - /var/log:/var/log:ro
+      - /etc/promtail:/etc/promtail:ro
+    command: -config.file=/etc/promtail/promtail-config.yaml
+    networks:
+      - monitoring
+
+  grafana:
+    image: ${GRAFANA_IMAGE}
+    container_name: grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - loki
+      - prometheus
+    ports:
+      - "${GRAFANA_PORT}:3000"
+    networks:
+      - monitoring
+
+  # -------------------------
+  # Prometheus + Alertmanager
+  # -------------------------
+  prometheus:
+    image: prom/prometheus:2.47.0
+    container_name: prometheus
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command: --config.file=/etc/prometheus/prometheus.yml
+    ports:
+      - "${PROMETHEUS_PORT}:9090"
+    networks:
+      - monitoring
+
+  alertmanager:
+    image: prom/alertmanager:v0.25.0
+    container_name: alertmanager
+    volumes:
+      - ./config/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+    ports:
+      - "${ALERTMANAGER_PORT}:9093"
+    networks:
+      - monitoring
+
+  # -------------------------
+  # Filebeat or Vector (log shipper to Elasticsearch and Loki)
+  # -------------------------
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.10.0
+    container_name: filebeat
+    user: root
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/log:/var/log:ro
+      - ./config/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+    depends_on:
+      - elasticsearch
+    networks:
+      - backend
+
+  # -------------------------
+  # Redis (used by console)
+  # -------------------------
+
+  # -------------------------
+  # Optional: cAdvisor for container metrics
+  # -------------------------
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: cadvisor
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    ports:
+      - "8082:8080"
+    networks:
+      - monitoring
+
+
+# END of docker-compose
